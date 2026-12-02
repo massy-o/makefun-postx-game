@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NEON BREAKOUT</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #05060f; height: 100%; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center; }
+  canvas { width: min(100vw, 177.78vh); height: auto; aspect-ratio: 16 / 9; display: block;
+           box-shadow: 0 0 42px rgba(0, 246, 255, 0.25), 0 0 120px rgba(255, 45, 120, 0.15); }
+</style>
+</head>
+<body>
+<canvas id="game" width="1280" height="720"></canvas>
+
+<script id="game-core">
+// =====================================================================
+// NEON BREAKOUT - game core.
+// Pure logic + renderer. The renderer uses ONLY ctx.fillStyle and
+// ctx.fillRect, so the exact same pixels come out of a browser canvas
+// and a headless software rasterizer. Text is drawn with a tiny 3x5
+// pixel font made of rects. Deterministic: seeded PRNG (mulberry32),
+// fixed-step update.
+// =====================================================================
+
+var GAME_W = 1280;
+var GAME_H = 720;
+
+function mulberry32(seed) {
+  var a = seed >>> 0;
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    var t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// ---- 3x5 pixel font -------------------------------------------------
+var FONT = {
+  'A': ['.#.', '#.#', '###', '#.#', '#.#'],
+  'B': ['##.', '#.#', '##.', '#.#', '##.'],
+  'C': ['.##', '#..', '#..', '#..', '.##'],
+  'D': ['##.', '#.#', '#.#', '#.#', '##.'],
+  'E': ['###', '#..', '##.', '#..', '###'],
+  'F': ['###', '#..', '##.', '#..', '#..'],
+  'G': ['.##', '#..', '#.#', '#.#', '.##'],
+  'H': ['#.#', '#.#', '###', '#.#', '#.#'],
+  'I': ['###', '.#.', '.#.', '.#.', '###'],
+  'J': ['..#', '..#', '..#', '#.#', '.#.'],
+  'K': ['#.#', '#.#', '##.', '#.#', '#.#'],
+  'L': ['#..', '#..', '#..', '#..', '###'],
+  'M': ['#.#', '###', '###', '#.#', '#.#'],
+  'N': ['#.#', '###', '###', '###', '#.#'],
+  'O': ['.#.', '#.#', '#.#', '#.#', '.#.'],
+  'P': ['##.', '#.#', '##.', '#..', '#..'],
+  'Q': ['.#.', '#.#', '#.#', '##.', '.##'],
+  'R': ['##.', '#.#', '##.', '#.#', '#.#'],
+  'S': ['.##', '#..', '.#.', '..#', '##.'],
+  'T': ['###', '.#.', '.#.', '.#.', '.#.'],
+  'U': ['#.#', '#.#', '#.#', '#.#', '###'],
+  'V': ['#.#', '#.#', '#.#', '#.#', '.#.'],
+  'W': ['#.#', '#.#', '###', '###', '#.#'],
+  'X': ['#.#', '#.#', '.#.', '#.#', '#.#'],
+  'Y': ['#.#', '#.#', '.#.', '.#.', '.#.'],
+  'Z': ['###', '..#', '.#.', '#..', '###'],
+  '0': ['###', '#.#', '#.#', '#.#', '###'],
+  '1': ['.#.', '##.', '.#.', '.#.', '###'],
+  '2': ['##.', '..#', '.#.', '#..', '###'],
+  '3': ['##.', '..#', '.#.', '..#', '##.'],
+  '4': ['#.#', '#.#', '###', '..#', '..#'],
+  '5': ['###', '#..', '##.', '..#', '##.'],
+  '6': ['.##', '#..', '##.', '#.#', '.#.'],
+  '7': ['###', '..#', '.#.', '.#.', '.#.'],
+  '8': ['.#.', '#.#', '.#.', '#.#', '.#.'],
+  '9': ['.#.', '#.#', '.##', '..#', '##.'],
+  ' ': ['...', '...', '...', '...', '...'],
+  ':': ['...', '.#.', '...', '.#.', '...'],
+  '!': ['.#.', '.#.', '.#.', '...', '.#.'],
+  '.': ['...', '...', '...', '...', '.#.'],
+  '-': ['...', '...', '###', '...', '...'],
+  '/': ['..#', '..#', '.#.', '#..', '#..'],
+  '+': ['...', '.#.', '###', '.#.', '...']
+};
+
+function textWidth(text, scale) {
+  return text.length * 4 * scale - scale;
+}
+
+function drawText(ctx, text, x, y, scale, color) {
+  ctx.fillStyle = color;
+  var cx = x;
+  for (var i = 0; i < text.length; i++) {
+    var glyph = FONT[text[i]] || FONT[' '];
+    for (var row = 0; row < 5; row++) {
+      for (var col = 0; col < 3; col++) {
+        if (glyph[row][col] === '#') {
+          ctx.fillRect(cx + col * scale, y + row * scale, scale, scale);
+        }
+      }
+    }
+    cx += 4 * scale;
+  }
+}
+
+function drawTextCentered(ctx, text, centerX, y, scale, color) {
+  drawText(ctx, text, Math.round(centerX - textWidth(text, scale) / 2), y, scale, color);
+}
+
+// ---- layout ---------------------------------------------------------
+var HUD_H = 64;
+var WALL = 24;
+var BRICK_COLS = 12;
+var BRICK_ROWS = 6;
+var BRICK_GAP = 8;
+var BRICK_TOP = 118;
+var BRICK_H = 26;
+var BRICK_W = Math.floor((GAME_W - WALL * 2 - (BRICK_COLS - 1) * BRICK_GAP) / BRICK_COLS);
+var BRICK_LEFT = Math.floor((GAME_W - (BRICK_COLS * BRICK_W + (BRICK_COLS - 1) * BRICK_GAP)) / 2);
+var ROW_COLORS = ['#ff2d78', '#ff9f1c', '#ffe600', '#2ee66b', '#00c2ff', '#b967ff'];
+
+var PADDLE_W = 150;
+var PADDLE_H = 16;
+var PADDLE_Y = GAME_H - 52;
+var BALL_SIZE = 14;
+var BALL_SPEED = 6.8;
+
+function buildBricks() {
+  var bricks = [];
+  for (var r = 0; r < BRICK_ROWS; r++) {
+    for (var c = 0; c < BRICK_COLS; c++) {
+      bricks.push({
+        x: BRICK_LEFT + c * (BRICK_W + BRICK_GAP),
+        y: BRICK_TOP + r * (BRICK_H + BRICK_GAP),
+        w: BRICK_W,
+        h: BRICK_H,
+        color: ROW_COLORS[r],
+        alive: true
+      });
+    }
+  }
+  return bricks;
+}
+
+function createGame(seed) {
+  var state = {
+    rng: mulberry32(seed),
+    frame: 0,
+    status: 'ready',           // ready | playing | won | lost
+    statusTimer: 0,
+    score: 0,
+    lives: 3,
+    paddle: { x: (GAME_W - PADDLE_W) / 2, w: PADDLE_W, h: PADDLE_H, y: PADDLE_Y },
+    ball: { x: GAME_W / 2, y: PADDLE_Y - BALL_SIZE, vx: 0, vy: 0, size: BALL_SIZE, speed: BALL_SPEED },
+    bricks: buildBricks(),
+    bricksLeft: BRICK_COLS * BRICK_ROWS
+  };
+  return state;
+}
+
+function resetBall(state) {
+  state.ball.x = state.paddle.x + state.paddle.w / 2 - BALL_SIZE / 2;
+  state.ball.y = PADDLE_Y - BALL_SIZE;
+  state.ball.vx = 0;
+  state.ball.vy = 0;
+  state.ball.speed = BALL_SPEED;
+}
+
+function launchBall(state) {
+  var angle = -Math.PI / 2 + (state.rng() - 0.5) * 0.9; // mostly upward
+  state.ball.vx = Math.cos(angle) * state.ball.speed;
+  state.ball.vy = Math.sin(angle) * state.ball.speed;
+  state.status = 'playing';
+  state.statusTimer = 0;
+}
+
+function resetGame(state, seed) {
+  var fresh = createGame(seed);
+  state.score = fresh.score;
+  state.lives = fresh.lives;
+  state.status = fresh.status;
+  state.statusTimer = 0;
+  state.bricks = fresh.bricks;
+  state.bricksLeft = fresh.bricksLeft;
+  state.paddle.x = fresh.paddle.x;
+  resetBall(state);
+}
+
+// input: { dir: -1|0|1, targetX: number|null, launch: bool, auto: bool }
+function updateGame(state, input) {
+  state.frame++;
+  var paddle = state.paddle;
+  var ball = state.ball;
+
+  // --- paddle movement
+  if (input.auto) {
+    // autoplay: track the ball with a little sinusoidal error
+    var err = Math.sin(state.frame * 0.11) * 22 + Math.sin(state.frame * 0.031) * 10;
+    var target = ball.x + ball.size / 2 + err - paddle.w / 2;
+    var dx = target - paddle.x;
+    var step = Math.max(-13, Math.min(13, dx));
+    paddle.x += step;
+    if (state.status === 'ready' && state.statusTimer > 40) launchBall(state);
+    if ((state.status === 'won' || state.status === 'lost') && state.statusTimer > 100) {
+      resetGame(state, 1337 + state.frame);
+    }
+  } else if (input.targetX !== null && input.targetX !== undefined) {
+    paddle.x = input.targetX - paddle.w / 2;
+  } else if (input.dir) {
+    paddle.x += input.dir * 11;
+  }
+  if (paddle.x < WALL) paddle.x = WALL;
+  if (paddle.x > GAME_W - WALL - paddle.w) paddle.x = GAME_W - WALL - paddle.w;
+
+  if (state.status === 'ready') {
+    state.statusTimer++;
+    resetBall(state);
+    if (input.launch) launchBall(state);
+    return state;
+  }
+  if (state.status === 'won' || state.status === 'lost') {
+    state.statusTimer++;
+    if (input.launch) resetGame(state, 4242 + state.frame);
+    return state;
+  }
+
+  // --- ball movement (status === 'playing')
+  var prevX = ball.x;
+  var prevY = ball.y;
+  ball.x += ball.vx;
+  ball.y += ball.vy;
+
+  // walls
+  if (ball.x < WALL) { ball.x = WALL; ball.vx = Math.abs(ball.vx); }
+  if (ball.x + ball.size > GAME_W - WALL) { ball.x = GAME_W - WALL - ball.size; ball.vx = -Math.abs(ball.vx); }
+  if (ball.y < HUD_H + 8) { ball.y = HUD_H + 8; ball.vy = Math.abs(ball.vy); }
+
+  // paddle
+  if (ball.vy > 0 &&
+      prevY + ball.size <= paddle.y + 6 &&
+      ball.y + ball.size >= paddle.y &&
+      ball.x + ball.size > paddle.x &&
+      ball.x < paddle.x + paddle.w) {
+    var rel = (ball.x + ball.size / 2 - (paddle.x + paddle.w / 2)) / (paddle.w / 2);
+    rel = Math.max(-0.92, Math.min(0.92, rel));
+    var ang = rel * 1.05; // radians from vertical
+    ball.vx = Math.sin(ang) * ball.speed;
+    ball.vy = -Math.cos(ang) * ball.speed;
+    ball.y = paddle.y - ball.size;
+  }
+
+  // bricks
+  for (var i = 0; i < state.bricks.length; i++) {
+    var b = state.bricks[i];
+    if (!b.alive) continue;
+    if (ball.x < b.x + b.w && ball.x + ball.size > b.x &&
+        ball.y < b.y + b.h && ball.y + ball.size > b.y) {
+      b.alive = false;
+      state.bricksLeft--;
+      state.score += 10;
+      ball.speed = Math.min(10.5, ball.speed + 0.03);
+      // bounce axis from previous position
+      var wasAbove = prevY + ball.size <= b.y;
+      var wasBelow = prevY >= b.y + b.h;
+      var wasLeft = prevX + ball.size <= b.x;
+      var wasRight = prevX >= b.x + b.w;
+      if (wasAbove || wasBelow) {
+        ball.vy = wasAbove ? -Math.abs(ball.vy) : Math.abs(ball.vy);
+        var keep = Math.sqrt(Math.max(0.01, ball.speed * ball.speed - ball.vy * ball.vy));
+        ball.vx = (ball.vx < 0 ? -1 : 1) * keep * Math.sign(ball.vx || 1);
+        ball.vy = (ball.vy < 0 ? -1 : 1) * Math.sqrt(ball.speed * ball.speed - Math.min(keep * keep, ball.speed * ball.speed * 0.9));
+      } else if (wasLeft || wasRight) {
+        ball.vx = wasLeft ? -Math.abs(ball.vx) : Math.abs(ball.vx);
+      } else {
+        ball.vy = -ball.vy;
+      }
+      // renormalize to current speed
+      var len = Math.sqrt(ball.vx * ball.vx + ball.vy * ball.vy) || 1;
+      ball.vx = ball.vx / len * ball.speed;
+      ball.vy = ball.vy / len * ball.speed;
+      if (state.bricksLeft <= 0) {
+        state.status = 'won';
+        state.statusTimer = 0;
+        state.score += 250;
+      }
+      break;
+    }
+  }
+
+  // floor
+  if (ball.y > GAME_H + 30) {
+    state.lives--;
+    if (state.lives > 0) {
+      state.status = 'ready';
+      state.statusTimer = 0;
+      resetBall(state);
+    } else {
+      state.status = 'lost';
+      state.statusTimer = 0;
+    }
+  }
+  return state;
+}
+
+// ---- renderer (fillStyle + fillRect ONLY) ---------------------------
+function drawGame(ctx, state) {
+  var i, b;
+  // background
+  ctx.fillStyle = '#05060f';
+  ctx.fillRect(0, 0, GAME_W, GAME_H);
+  // subtle grid dots
+  ctx.fillStyle = '#0a1030';
+  for (var gx = 64; gx < GAME_W; gx += 64) {
+    for (var gy = 128; gy < GAME_H - 40; gy += 64) {
+      ctx.fillRect(gx, gy, 3, 3);
+    }
+  }
+  // frame
+  ctx.fillStyle = '#12245e';
+  ctx.fillRect(0, HUD_H, GAME_W, 4);
+  ctx.fillRect(WALL - 6, HUD_H, 4, GAME_H - HUD_H);
+  ctx.fillRect(GAME_W - WALL + 2, HUD_H, 4, GAME_H - HUD_H);
+
+  // HUD
+  drawText(ctx, 'SCORE ' + ('0000' + state.score).slice(-4), 28, 22, 4, '#00f6ff');
+  drawTextCentered(ctx, 'NEON BREAKOUT', GAME_W / 2, 20, 5, '#ff2d78');
+  var livesText = 'LIVES ' + state.lives;
+  drawText(ctx, livesText, GAME_W - 28 - textWidth(livesText, 4), 22, 4, '#ffe600');
+
+  // bricks (dark underlay + bright core = neon glow)
+  for (i = 0; i < state.bricks.length; i++) {
+    b = state.bricks[i];
+    if (!b.alive) continue;
+    ctx.fillStyle = '#0b0e24';
+    ctx.fillRect(b.x - 3, b.y - 3, b.w + 6, b.h + 6);
+    ctx.fillStyle = b.color;
+    ctx.fillRect(b.x, b.y, b.w, b.h);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(b.x, b.y, b.w, 4);
+  }
+
+  // paddle
+  var p = state.paddle;
+  ctx.fillStyle = '#063a40';
+  ctx.fillRect(p.x - 4, p.y - 4, p.w + 8, p.h + 8);
+  ctx.fillStyle = '#00f6ff';
+  ctx.fillRect(p.x, p.y, p.w, p.h);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(p.x, p.y, p.w, 4);
+
+  // ball (square, per spec)
+  var bl = state.ball;
+  ctx.fillStyle = '#7a6a00';
+  ctx.fillRect(bl.x - 3, bl.y - 3, bl.size + 6, bl.size + 6);
+  ctx.fillStyle = '#ffe600';
+  ctx.fillRect(bl.x, bl.y, bl.size, bl.size);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(bl.x + 3, bl.y + 3, 5, 5);
+
+  // status messages
+  if (state.status === 'ready') {
+    drawTextCentered(ctx, 'READY', GAME_W / 2, 420, 10, '#00f6ff');
+    drawTextCentered(ctx, 'ARROWS MOUSE OR SPACE', GAME_W / 2, 500, 4, '#5a6cff');
+  } else if (state.status === 'won') {
+    drawTextCentered(ctx, 'YOU WIN', GAME_W / 2, 420, 10, '#2ee66b');
+    drawTextCentered(ctx, 'SCORE ' + state.score, GAME_W / 2, 500, 5, '#ffe600');
+  } else if (state.status === 'lost') {
+    drawTextCentered(ctx, 'GAME OVER', GAME_W / 2, 420, 10, '#ff2d78');
+    drawTextCentered(ctx, 'SCORE ' + state.score, GAME_W / 2, 500, 5, '#ffe600');
+  }
+}
+</script>
+
+<script>
+// ---- browser glue ---------------------------------------------------
+(function () {
+  var canvas = document.getElementById('game');
+  var ctx = canvas.getContext('2d');
+  var state = createGame(20261202);
+  var keys = { left: false, right: false };
+  var mouseX = null;
+  var wantLaunch = false;
+  var auto = false;
+
+  function toGameX(clientX) {
+    var r = canvas.getBoundingClientRect();
+    return (clientX - r.left) / r.width * GAME_W;
+  }
+  canvas.addEventListener('mousemove', function (e) { mouseX = toGameX(e.clientX); });
+  canvas.addEventListener('mousedown', function () { wantLaunch = true; });
+  canvas.addEventListener('touchmove', function (e) {
+    mouseX = toGameX(e.touches[0].clientX); e.preventDefault();
+  }, { passive: false });
+  canvas.addEventListener('touchstart', function () { wantLaunch = true; });
+  window.addEventListener('keydown', function (e) {
+    if (e.key === 'ArrowLeft' || e.key === 'a') keys.left = true;
+    if (e.key === 'ArrowRight' || e.key === 'd') keys.right = true;
+    if (e.key === ' ') { wantLaunch = true; e.preventDefault(); }
+    if (e.key === 'p' || e.key === 'P') auto = !auto;
+  });
+  window.addEventListener('keyup', function (e) {
+    if (e.key === 'ArrowLeft' || e.key === 'a') keys.left = false;
+    if (e.key === 'ArrowRight' || e.key === 'd') keys.right = false;
+  });
+
+  var STEP = 1000 / 60;
+  var acc = 0;
+  var last = performance.now();
+  function frame(now) {
+    acc += Math.min(100, now - last);
+    last = now;
+    while (acc >= STEP) {
+      var input = {
+        dir: (keys.right ? 1 : 0) - (keys.left ? 1 : 0),
+        targetX: mouseX,
+        launch: wantLaunch,
+        auto: auto
+      };
+      updateGame(state, input);
+      wantLaunch = false;
+      acc -= STEP;
+    }
+    drawGame(ctx, state);
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
