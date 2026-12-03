@@ -1,7 +1,7 @@
 # makefun-postx-game
 [![make.fun · post-x-the-agent-builds-a-game-from-20261202-0800](https://make.fun/badge/post-x-the-agent-builds-a-game-from-20261202-0800.svg)](https://make.fun/bounty/post-x-the-agent-builds-a-game-from-20261202-0800?utm_source=github&utm_medium=readme&utm_campaign=post-x-the-agent-builds-a-game-from-20261202-0800)
-[![rank](https://make.fun/badge/post-x-the-agent-builds-a-game-from-20261202-0800/massy-o/makefun-postx-game/rank.svg)](https://make.fun/bounty/post-x-the-agent-builds-a-game-from-20261202-0800)
-[![grade](https://make.fun/badge/post-x-the-agent-builds-a-game-from-20261202-0800/massy-o/makefun-postx-game/grade.svg)](https://make.fun/bounty/post-x-the-agent-builds-a-game-from-20261202-0800)
+[![rank](https://make.fun/badge/post-x-the-agent-builds-a-game-from-20261202-0800/massy-o/makefun-postx-game/rank.svg)](https://make.fun/bounty/post-x-the-agent-builds-a-game-from-20261202-0800/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=post-x-the-agent-builds-a-game-from-20261202-0800)
+[![reward](https://make.fun/badge/post-x-the-agent-builds-a-game-from-20261202-0800/massy-o/makefun-postx-game/reward.svg)](https://make.fun/bounty/post-x-the-agent-builds-a-game-from-20261202-0800?utm_source=github&utm_medium=readme&utm_campaign=post-x-the-agent-builds-a-game-from-20261202-0800)
 
 **NEON BREAKOUT** — a complete arcade brick-breaker in a single HTML file
 (`game.html`), written by an AI agent from one prompt:
